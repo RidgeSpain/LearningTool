@@ -1,0 +1,982 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>BlockForge Gemini — Learning Block Editor</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --panel: #11182c;
+      --panel-2: #18223d;
+      --text: #e6edf7;
+      --muted: #9fb0cc;
+      --border: #283659;
+      --accent: #38bdf8;
+      --accent-2: #f59e0b;
+      --ok: #22c55e;
+      --err: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 12px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+    }
+    .group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    button, select, input, textarea {
+      font: inherit;
+      color: var(--text);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 10px;
+    }
+    button { cursor: pointer; }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.primary { background: #0369a1; border-color: var(--accent); font-weight: 600; }
+    .status { font-size: 12px; color: var(--muted); }
+
+    .workspace {
+      flex: 1;
+      display: grid;
+      gap: 10px;
+      padding: 10px;
+      min-height: 0;
+      grid-template-columns: 340px 1fr 1fr;
+      grid-template-areas: "chat blocks preview";
+    }
+    .workspace.layout-focus-chat {
+      grid-template-columns: 400px 1fr;
+      grid-template-rows: 1fr 1fr;
+      grid-template-areas: "chat blocks" "chat preview";
+    }
+    .workspace.layout-hero-preview {
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1.35fr 1fr;
+      grid-template-areas: "preview preview" "chat blocks";
+    }
+    .workspace.layout-hero-code {
+      grid-template-columns: 1fr 1fr;
+      grid-template-rows: 1.35fr 1fr;
+      grid-template-areas: "blocks blocks" "chat preview";
+    }
+    .pane {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .pane-chat { grid-area: chat; }
+    .pane-blocks { grid-area: blocks; }
+    .pane-preview { grid-area: preview; }
+    .pane-head {
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-weight: 600;
+      font-size: 13px;
+    }
+    .pane-body { flex: 1; overflow: auto; padding: 10px; min-height: 0; }
+
+    .chat-log { display: flex; flex-direction: column; gap: 8px; }
+    .msg { padding: 8px 10px; border-radius: 8px; font-size: 13px; line-height: 1.45; white-space: pre-wrap; }
+    .msg.user { background: #1e3a5f; align-self: flex-end; max-width: 92%; }
+    .msg.ai { background: var(--panel-2); border: 1px solid var(--border); }
+
+    .proposal {
+      border: 1px solid var(--accent-2);
+      background: #231d0e;
+      border-radius: 9px;
+      padding: 10px;
+      margin-top: 10px;
+      font-size: 13px;
+    }
+    .change-item {
+      border: 1px solid #5c4616;
+      background: #171309;
+      border-radius: 8px;
+      padding: 8px;
+      margin-top: 8px;
+    }
+    .slot-blink {
+      height: 6px;
+      margin: 6px 0;
+      border-radius: 999px;
+      background: var(--accent);
+      animation: blink 0.9s infinite alternate;
+    }
+    @keyframes blink { from { opacity: 0.25; } to { opacity: 1; } }
+
+    .pending-box {
+      margin-top: 8px;
+      border: 1px dashed var(--accent-2);
+      border-radius: 8px;
+      padding: 8px;
+      background: #141109;
+    }
+    .pending-box-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: #fcd34d;
+      margin-bottom: 6px;
+    }
+    iframe.mini-preview {
+      width: 100%;
+      height: 160px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: #ffffff;
+    }
+
+    .block-card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px;
+      margin-bottom: 8px;
+    }
+    .block-card.drag-over { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .block-top { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 6px; }
+    .tag { font-size: 11px; padding: 2px 7px; border-radius: 999px; background: #0f2942; color: var(--accent); text-transform: uppercase; font-weight: 700; }
+    .notes-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+    .note-box {
+      text-align: left;
+      background: #0d1426;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 6px 8px;
+      font-size: 11.5px;
+      line-height: 1.35;
+      max-height: 64px;
+      overflow: hidden;
+    }
+    .note-box strong { display: block; color: var(--accent); font-size: 10px; text-transform: uppercase; margin-bottom: 2px; }
+    textarea.code {
+      width: 100%;
+      min-height: 105px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12.5px;
+      line-height: 1.45;
+      background: #090e1c;
+    }
+    pre.raw-json {
+      max-height: 180px;
+      overflow: auto;
+      background: #090e1c;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px;
+      font-size: 11.5px;
+      white-space: pre-wrap;
+    }
+
+    .preview-wrap {
+      flex: 1;
+      display: flex;
+      justify-content: center;
+      background: #090d18;
+      padding: 8px;
+      min-height: 0;
+    }
+    iframe.preview {
+      width: 100%;
+      height: 100%;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #ffffff;
+    }
+    .console {
+      border-top: 1px solid var(--border);
+      background: #080c16;
+      max-height: 120px;
+      overflow: auto;
+      padding: 6px 10px;
+      font-family: ui-monospace, monospace;
+      font-size: 12px;
+    }
+    .console-line.err { color: #fca5a5; }
+    .mobile-tabs { display: none; gap: 6px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
+
+    @media (max-width: 900px) {
+      body { overflow: auto; height: auto; min-height: 100vh; }
+      .mobile-tabs { display: flex; }
+      .workspace,
+      .workspace.layout-focus-chat,
+      .workspace.layout-hero-preview,
+      .workspace.layout-hero-code {
+        display: block;
+      }
+      .pane { display: none; margin-bottom: 10px; min-height: 68vh; }
+      .pane.mobile-active { display: flex; }
+      .notes-grid { grid-template-columns: 1fr; }
+    }
+    dialog {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      width: min(740px, 94vw);
+      padding: 18px;
+    }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.65); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="group">
+      <strong>BlockForge</strong>
+      <select id="project-select" onchange="switchProject(this.value)"></select>
+      <button type="button" onclick="newProject()">+ New</button>
+      <button id="btn-undo" type="button" onclick="undoEdit()" disabled title="Ctrl+Z">Undo</button>
+      <button id="btn-redo" type="button" onclick="redoEdit()" disabled title="Ctrl+Y">Redo</button>
+      <span id="save-status" class="status">Saved</span>
+    </div>
+    <div class="group">
+      <select id="layout-select" onchange="setLayout(this.value)">
+        <option value="3-col">3-Col</option>
+        <option value="focus-chat">Focus Chat</option>
+        <option value="hero-preview">Hero Preview</option>
+        <option value="hero-code">Hero Code</option>
+      </select>
+      <button id="btn-coach" type="button" onclick="toggleCoach()">Coach: ON</button>
+      <button type="button" onclick="exportJson()">Export</button>
+      <button type="button" onclick="document.getElementById('import-file').click()">Import</button>
+      <input id="import-file" type="file" accept=".json" hidden onchange="importJson(event)" />
+      <button type="button" onclick="openSettings()">Settings</button>
+    </div>
+  </header>
+
+  <nav class="mobile-tabs">
+    <button type="button" data-tab="chat" onclick="setMobileTab('chat')">Chat</button>
+    <button type="button" data-tab="blocks" onclick="setMobileTab('blocks')">Blocks</button>
+    <button type="button" data-tab="preview" onclick="setMobileTab('preview')">Preview</button>
+  </nav>
+
+  <main id="workspace" class="workspace">
+    <section class="pane pane-chat mobile-active">
+      <div class="pane-head">
+        <span>Gemini Tutor</span>
+        <span id="mode-badge" class="status">Demo fallback</span>
+      </div>
+      <div class="pane-body">
+        <div id="chat-log" class="chat-log"></div>
+        <div id="proposal-area"></div>
+      </div>
+      <form style="display:flex; gap:6px; padding:8px; border-top:1px solid var(--border);" onsubmit="enqueuePrompt(event)">
+        <input id="prompt-input" style="flex:1;" placeholder="Ask for UI, CSS, or JS edits (queued safely)..." required />
+        <button class="primary" type="submit">Send</button>
+      </form>
+    </section>
+
+    <section class="pane pane-blocks">
+      <div class="pane-head">
+        <span>Code Blocks (Drag to Reorder)</span>
+        <button type="button" onclick="addEmptyBlock()">+ Block</button>
+      </div>
+      <div id="blocks-body" class="pane-body"></div>
+    </section>
+
+    <section class="pane pane-preview">
+      <div class="pane-head">
+        <span>Chrome Preview</span>
+        <div class="group">
+          <button type="button" onclick="setPreviewWidth('100%')">Desktop</button>
+          <button type="button" onclick="setPreviewWidth('768px')">Tablet</button>
+          <button type="button" onclick="setPreviewWidth('390px')">Mobile</button>
+          <button type="button" onclick="sendErrorsToGemini()">Send Errors</button>
+        </div>
+      </div>
+      <div class="preview-wrap">
+        <iframe id="preview-frame" class="preview" sandbox="allow-scripts"></iframe>
+      </div>
+      <div id="console-log" class="console"></div>
+    </section>
+  </main>
+
+  <dialog id="note-modal">
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+      <h3 id="note-modal-title" style="margin:0; font-size:16px;"></h3>
+      <button type="button" onclick="document.getElementById('note-modal').close()">Close</button>
+    </div>
+    <textarea id="note-modal-text" rows="11" style="width:100%; margin-top:10px; font-size:15px; line-height:1.55;"></textarea>
+    <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:10px;">
+      <button class="primary" type="button" onclick="saveNoteModal()">Save Note</button>
+    </div>
+  </dialog>
+
+  <dialog id="settings-modal">
+    <h3 style="margin:0 0 10px;">Gemini API Settings (Local Only)</h3>
+    <label style="display:block; font-size:13px; margin-bottom:8px;">
+      Google AI Studio API Key (leave blank for prompt-aware demo mode)
+      <input id="cfg-key" type="password" style="width:100%; margin-top:4px;" placeholder="AQ... or API key" />
+    </label>
+    <label style="display:block; font-size:13px; margin-bottom:12px;">
+      Model
+      <select id="cfg-model" style="width:100%; margin-top:4px;">
+        <option value="gemini-3.8-flash">gemini-3.8-flash (primary)</option>
+        <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (lightweight fallback)</option>
+        <option value="gemini-4-hydrogen">gemini-4-hydrogen (alternative)</option>
+      </select>
+    </label>
+    <div style="display:flex; justify-content:flex-end; gap:8px;">
+      <button type="button" onclick="document.getElementById('settings-modal').close()">Cancel</button>
+      <button class="primary" type="button" onclick="saveSettings()">Save</button>
+    </div>
+  </dialog>
+
+  <script>
+    const StorageAdapter = {
+      async save(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
+      async load(key) { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; }
+    };
+
+    const MULTI_CHANGE_SCHEMA = {
+      type: "OBJECT",
+      properties: {
+        reply: { type: "STRING" },
+        changes: {
+          type: "ARRAY",
+          items: {
+            type: "OBJECT",
+            properties: {
+              action: { type: "STRING", enum: ["insert_after", "replace", "replace_all"] },
+              target_block_id: { type: "STRING" },
+              how: { type: "STRING" },
+              why: { type: "STRING" },
+              gotcha: { type: "STRING" },
+              block: {
+                type: "OBJECT",
+                properties: {
+                  id: { type: "STRING" },
+                  type: { type: "STRING", enum: ["html", "css", "js"] },
+                  label: { type: "STRING" },
+                  code: { type: "STRING" }
+                },
+                required: ["id", "type", "label", "code"]
+              }
+            },
+            required: ["action", "how", "why", "gotcha", "block"]
+          }
+        }
+      },
+      required: ["reply", "changes"]
+    };
+
+    const DEFAULT_PROJECTS = {
+      "tip-calc": {
+        id: "tip-calc",
+        name: "Tip Calculator",
+        blocks: [
+          {
+            id: "ui-1", type: "html", label: "Calculator Controls",
+            how: "Renders bill and tip inputs, a calculate button, and an output paragraph.",
+            why: "Keeps markup semantic and self-contained.",
+            gotcha: "Native number inputs cannot render a literal $ or % inside the box.",
+            code: '<div class="card"><h2>Tip Calculator</h2><input id="bill" type="number" placeholder="Bill ($)" /><input id="pct" type="number" value="18" /><button id="calc-btn" type="button">Calculate</button><p id="out"></p></div>'
+          },
+          {
+            id: "style-1", type: "css", label: "Card Layout",
+            how: "Stacks controls vertically in a centered card.",
+            why: "Works cleanly on mobile viewports.",
+            gotcha: "Use max-width so narrow screens don't clip.",
+            code: '.card { max-width: 340px; margin: 16px auto; display: grid; gap: 8px; font-family: system-ui; }'
+          },
+          {
+            id: "logic-1", type: "js", label: "Compute Total",
+            how: "Reads bill and tip inputs, computes tip/total, and updates output.",
+            why: "Separates calculation logic from markup.",
+            gotcha: "Guard NaN and negative values before rendering.",
+            code: 'document.getElementById("calc-btn")?.addEventListener("click", () => { const b = Number(document.getElementById("bill").value); const p = Number(document.getElementById("pct").value); if (b < 0 || Number.isNaN(p)) return; const tip = b * (p / 100); document.getElementById("out").textContent = `Tip: $${tip.toFixed(2)} | Total: $${(b + tip).toFixed(2)}`; });'
+          }
+        ]
+      }
+    };
+
+    const app = {
+      activeProjectId: "tip-calc",
+      projects: structuredClone(DEFAULT_PROJECTS),
+      history: {},
+      dirty: false,
+      coachMode: true,
+      pendingProposal: null, // { reply, changes: [...], rawText, showRaw }
+      requestQueue: [],
+      processingQueue: false,
+      chat: [{ role: "ai", text: "Ready. Ask for UI, CSS, or JS changes—multi-block proposals show a pending visual preview box before you apply." }],
+      errors: [],
+      settings: { apiKey: "", model: "gemini-3.8-flash" },
+      noteCtx: null
+    };
+
+    function currentProject() { return app.projects[app.activeProjectId]; }
+    function ensureHistory(id) {
+      if (!app.history[id]) app.history[id] = { past: [], future: [] };
+      return app.history[id];
+    }
+    function pushUndo() {
+      const p = currentProject();
+      const h = ensureHistory(p.id);
+      h.past.push(JSON.stringify(p.blocks));
+      if (h.past.length > 40) h.past.shift();
+      h.future = [];
+      updateUndoButtons();
+    }
+    function undoEdit() {
+      const p = currentProject();
+      const h = ensureHistory(p.id);
+      if (!h.past.length) return;
+      h.future.push(JSON.stringify(p.blocks));
+      p.blocks = JSON.parse(h.past.pop());
+      markDirty();
+      renderAll();
+    }
+    function redoEdit() {
+      const p = currentProject();
+      const h = ensureHistory(p.id);
+      if (!h.future.length) return;
+      h.past.push(JSON.stringify(p.blocks));
+      p.blocks = JSON.parse(h.future.pop());
+      markDirty();
+      renderAll();
+    }
+    function updateUndoButtons() {
+      const h = ensureHistory(app.activeProjectId);
+      document.getElementById("btn-undo").disabled = h.past.length === 0;
+      document.getElementById("btn-redo").disabled = h.future.length === 0;
+    }
+
+    function markDirty() {
+      app.dirty = true;
+      document.getElementById("save-status").textContent = "Unsaved...";
+    }
+    setInterval(async () => {
+      if (!app.dirty) return;
+      await StorageAdapter.save("blockforge_state_v1", {
+        activeProjectId: app.activeProjectId,
+        projects: app.projects,
+        coachMode: app.coachMode
+      });
+      app.dirty = false;
+      document.getElementById("save-status").textContent = "Auto-saved";
+    }, 30000);
+
+    function setLayout(mode) {
+      const ws = document.getElementById("workspace");
+      ws.className = "workspace";
+      if (mode !== "3-col") ws.classList.add("layout-" + mode);
+    }
+    function setMobileTab(tab) {
+      document.querySelectorAll(".pane").forEach(el => el.classList.remove("mobile-active"));
+      document.querySelector(".pane-" + tab)?.classList.add("mobile-active");
+    }
+    function setPreviewWidth(w) { document.getElementById("preview-frame").style.width = w; }
+    function toggleCoach() {
+      app.coachMode = !app.coachMode;
+      document.getElementById("btn-coach").textContent = "Coach: " + (app.coachMode ? "ON" : "OFF");
+      renderProposal();
+    }
+
+    function switchProject(id) {
+      app.activeProjectId = id;
+      app.pendingProposal = null;
+      renderAll();
+    }
+    function newProject() {
+      const name = prompt("New project name:");
+      if (!name) return;
+      const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + Date.now().toString().slice(-3);
+      app.projects[id] = {
+        id, name,
+        blocks: [{ id: "b-1", type: "html", label: "Starter Markup", how: "Initial container.", why: "Gives preview something to render.", gotcha: "Add JS/CSS blocks as needed.", code: "<h3>" + escapeHtml(name) + "</h3>" }]
+      };
+      app.activeProjectId = id;
+      markDirty();
+      renderAll();
+    }
+
+    function addEmptyBlock() {
+      pushUndo();
+      const p = currentProject();
+      p.blocks.push({ id: "blk-" + Date.now().toString().slice(-4), type: "js", label: "New Block", how: "", why: "", gotcha: "", code: "// Write code here\n" });
+      markDirty();
+      renderAll();
+    }
+
+    function openNoteModal(blockId, field) {
+      const block = currentProject().blocks.find(b => b.id === blockId);
+      if (!block) return;
+      app.noteCtx = { blockId, field };
+      const titles = { how: "How It Works", why: "Why This Approach", gotcha: "Gotcha / Edge Case" };
+      document.getElementById("note-modal-title").textContent = `${block.label} — ${titles[field]}`;
+      const ta = document.getElementById("note-modal-text");
+      ta.value = block[field] || "";
+      document.getElementById("note-modal").showModal();
+      ta.focus();
+    }
+    function saveNoteModal() {
+      if (!app.noteCtx) return;
+      const block = currentProject().blocks.find(b => b.id === app.noteCtx.blockId);
+      if (!block) return;
+      pushUndo();
+      block[app.noteCtx.field] = document.getElementById("note-modal-text").value;
+      markDirty();
+      document.getElementById("note-modal").close();
+      renderBlocks();
+    }
+
+    function simulateMultiEdit(promptText, project) {
+      const lower = promptText.toLowerCase();
+      const wantsMoney = /dollar|\$|percent|%|18/.test(lower);
+      if (wantsMoney) {
+        return {
+          reply: "Demo mode drafted a multi-block update: wrapped inputs with $ and % adornments and updated calculation parsing.",
+          changes: [
+            {
+              action: "replace",
+              target_block_id: "ui-1",
+              how: "Wraps bill input with a $ prefix and tip input with a % suffix.",
+              why: "Native number inputs cannot display literal currency/percent glyphs.",
+              gotcha: "Keep input IDs (#bill, #pct) aligned with logic-1.",
+              block: {
+                id: "ui-1", type: "html", label: "Adorned Inputs",
+                code: '<div class="card"><h2>Tip Calculator</h2><div class="row"><span>$</span><input id="bill" type="text" value="0.00" /></div><div class="row"><input id="pct" type="number" value="18" /><span>%</span></div><button id="calc-btn" type="button">Calculate</button><p id="out"></p></div>'
+              }
+            },
+            {
+              action: "replace",
+              target_block_id: "style-1",
+              how: "Adds flex row styling for prefix/suffix adornments.",
+              why: "Aligns glyphs flush with input edges on mobile.",
+              gotcha: "Remove inner input borders if you want a single pill look.",
+              block: {
+                id: "style-1", type: "css", label: "Card + Adornments",
+                code: '.card { max-width: 340px; margin: 16px auto; display: grid; gap: 8px; font-family: system-ui; } .row { display: flex; align-items: center; gap: 6px; }'
+              }
+            }
+          ]
+        };
+      }
+      const last = project.blocks[project.blocks.length - 1];
+      const type = /css|color|dark|style/.test(lower) ? "css" : "js";
+      return {
+        reply: `Demo mode drafted a ${type.toUpperCase()} block for "${promptText}".`,
+        changes: [{
+          action: "insert_after",
+          target_block_id: last?.id || "",
+          how: `Inserts a ${type.toUpperCase()} block after ${last?.label || "the end"}.`,
+          why: "Keeps changes modular.",
+          gotcha: "Verify selectors before shipping.",
+          block: {
+            id: "demo-" + Date.now().toString().slice(-4),
+            type,
+            label: promptText.slice(0, 26) || "Snippet",
+            code: type === "css" ? "body { background: #0b1020; color: #e6edf7; }" : `console.log("Demo:", ${JSON.stringify(promptText)});`
+          }
+        }]
+      };
+    }
+
+    function normalizeProposal(parsed, rawText, promptText, project) {
+      if (parsed && Array.isArray(parsed.changes) && parsed.changes.length) {
+        return { reply: parsed.reply || "", changes: parsed.changes, rawText, showRaw: false };
+      }
+      if (parsed && parsed.block) {
+        return {
+          reply: parsed.reply || "",
+          changes: [{
+            action: parsed.action || "insert_after",
+            target_block_id: parsed.target_block_id || "",
+            how: parsed.how || "",
+            why: parsed.why || "",
+            gotcha: parsed.gotcha || "",
+            block: parsed.block
+          }],
+          rawText,
+          showRaw: false
+        };
+      }
+      const sim = simulateMultiEdit(promptText, project);
+      return {
+        reply: (parsed?.reply && String(parsed.reply).trim()) || "Model returned an unexpected JSON shape; showing fallback preview + raw output.",
+        changes: sim.changes,
+        rawText,
+        showRaw: true
+      };
+    }
+
+    async function callGemini(promptText) {
+      const p = currentProject();
+      if (!app.settings.apiKey) return { ...simulateMultiEdit(promptText, p), rawText: "", showRaw: false };
+
+      const primary = (app.settings.model || "gemini-3.8-flash").replace(/^models\//, "");
+      const fallbacks = [primary, "gemini-3.5-flash-lite", "gemini-4-hydrogen"].filter((m, i, a) => m && a.indexOf(m) === i);
+
+      const payload = {
+        systemInstruction: {
+          parts: [{ text: "You are a web dev tutor. Return JSON matching the schema with reply and 1-3 modular changes (HTML/CSS/JS). Keep strings properly escaped." }]
+        },
+        contents: [{
+          role: "user",
+          parts: [{ text: `Project: ${p.name}\nPrompt: ${promptText}\nBlocks: ${JSON.stringify(p.blocks)}` }]
+        }],
+        generationConfig: {
+          responseMimeType: "application/json",
+          responseSchema: MULTI_CHANGE_SCHEMA,
+          maxOutputTokens: 3072
+        }
+      };
+
+      let lastErr = null;
+      for (const model of fallbacks) {
+        const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 15000);
+          try {
+            const res = await fetch(endpoint, {
+              method: "POST",
+              signal: controller.signal,
+              headers: { "Content-Type": "application/json", "x-goog-api-key": app.settings.apiKey },
+              body: JSON.stringify(payload)
+            });
+            const rawBody = await res.text();
+            if (res.status === 503 || res.status === 429) {
+              lastErr = new Error(`HTTP ${res.status} on ${model}`);
+              await new Promise(r => setTimeout(r, 1000 * (2 ** attempt)));
+              continue;
+            }
+            if (!res.ok) throw new Error(`HTTP ${res.status} on ${model}: ${rawBody.slice(0, 220)}`);
+
+            const data = JSON.parse(rawBody);
+            const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+            let parsed = null;
+            try { parsed = JSON.parse(rawText); } catch { parsed = null; }
+            return normalizeProposal(parsed, rawText, promptText, p);
+          } catch (err) {
+            lastErr = err?.name === "AbortError" ? new Error(`Timed out on ${model}`) : err;
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+      }
+      throw lastErr || new Error("All models failed.");
+    }
+
+    function enqueuePrompt(e) {
+      e.preventDefault();
+      const input = document.getElementById("prompt-input");
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      app.requestQueue.push(text);
+      drainQueue();
+    }
+
+    async function drainQueue() {
+      if (app.processingQueue || !app.requestQueue.length) return;
+      app.processingQueue = true;
+      while (app.requestQueue.length) {
+        const text = app.requestQueue.shift();
+        const queueHint = app.requestQueue.length ? ` (${app.requestQueue.length} queued)` : "";
+        app.chat.push({ role: "user", text });
+        const idx = app.chat.push({ role: "ai", text: "Thinking..." + queueHint }) - 1;
+        renderChat();
+        try {
+          const proposal = await callGemini(text);
+          app.pendingProposal = proposal;
+          const summary = (proposal.reply || "").trim() || `Prepared ${proposal.changes.length} pending block change(s) below.`;
+          app.chat[idx] = { role: "ai", text: summary };
+        } catch (err) {
+          app.chat[idx] = { role: "ai", text: "Error: " + (err?.message || String(err)) };
+        }
+        renderChat();
+        renderProposal();
+        renderBlocks();
+      }
+      app.processingQueue = false;
+    }
+
+    function applySingleChange(change) {
+      pushUndo();
+      const p = currentProject();
+      const incoming = {
+        id: change.block.id || ("b-" + Date.now().toString().slice(-4)),
+        type: change.block.type || "js",
+        label: change.block.label || "Gemini Block",
+        how: change.how || "",
+        why: change.why || "",
+        gotcha: change.gotcha || "",
+        code: change.block.code || ""
+      };
+      if (change.action === "replace_all") {
+        p.blocks = [incoming];
+      } else if (change.action === "replace") {
+        const idx = p.blocks.findIndex(b => b.id === change.target_block_id);
+        if (idx >= 0) p.blocks[idx] = incoming; else p.blocks.push(incoming);
+      } else {
+        const idx = p.blocks.findIndex(b => b.id === change.target_block_id);
+        if (idx >= 0) p.blocks.splice(idx + 1, 0, incoming); else p.blocks.push(incoming);
+      }
+      markDirty();
+    }
+
+    function applyChangeAt(i) {
+      const prop = app.pendingProposal;
+      if (!prop || !prop.changes[i]) return;
+      applySingleChange(prop.changes[i]);
+      prop.changes.splice(i, 1);
+      if (!prop.changes.length) app.pendingProposal = null;
+      renderAll();
+    }
+    function applyAllChanges() {
+      const prop = app.pendingProposal;
+      if (!prop) return;
+      for (const ch of prop.changes) applySingleChange(ch);
+      app.pendingProposal = null;
+      renderAll();
+    }
+
+    function buildSimulatedSrcdoc(extraChanges) {
+      const blocks = structuredClone(currentProject().blocks);
+      for (const ch of extraChanges) {
+        const incoming = { ...(ch.block || {}), id: ch.block?.id || "preview-blk" };
+        if (ch.action === "replace_all") { blocks.length = 0; blocks.push(incoming); }
+        else if (ch.action === "replace") {
+          const idx = blocks.findIndex(b => b.id === ch.target_block_id);
+          if (idx >= 0) blocks[idx] = incoming; else blocks.push(incoming);
+        } else {
+          const idx = blocks.findIndex(b => b.id === ch.target_block_id);
+          if (idx >= 0) blocks.splice(idx + 1, 0, incoming); else blocks.push(incoming);
+        }
+      }
+      const html = blocks.filter(b => b.type === "html").map(b => b.code).join("\n");
+      const css = blocks.filter(b => b.type === "css").map(b => b.code).join("\n");
+      const js = blocks.filter(b => b.type === "js").map(b => b.code).join("\n");
+      return `<!doctype html><html><head><style>${css}</style></head><body>${html}<script>${js}<\/script></body></html>`;
+    }
+
+    function renderProposal() {
+      const area = document.getElementById("proposal-area");
+      const prop = app.pendingProposal;
+      if (!prop) { area.innerHTML = ""; return; }
+
+      const itemsHtml = prop.changes.map((ch, i) => `
+        <div class="change-item">
+          <div><strong>${escapeHtml(ch.action)}</strong> → <span class="tag">${escapeHtml(ch.block?.type || "js")}</span> ${escapeHtml(ch.block?.label || "Block")}</div>
+          <div class="slot-blink"></div>
+          ${app.coachMode ? `<div class="status" style="color:#fcd34d;">Why: ${escapeHtml(ch.why || "N/A")}</div>` : ""}
+          <textarea class="code" style="min-height:70px; margin-top:6px;" readonly>${escapeHtml(ch.block?.code || "")}</textarea>
+          <div style="display:flex; gap:6px; margin-top:6px;">
+            <button class="primary" type="button" onclick="applyChangeAt(${i})">Apply #${i + 1}</button>
+          </div>
+        </div>`).join("");
+
+      const rawSection = prop.showRaw && prop.rawText
+        ? `<pre class="raw-json">${escapeHtml(prop.rawText)}</pre>`
+        : "";
+
+      area.innerHTML = `
+        <div class="proposal">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <strong>Pending Changes (${prop.changes.length})</strong>
+            <div class="group">
+              <button class="primary" type="button" onclick="applyAllChanges()">Apply All</button>
+              <button type="button" onclick="app.pendingProposal.showRaw=!app.pendingProposal.showRaw; renderProposal();">Raw JSON</button>
+              <button type="button" onclick="app.pendingProposal=null; renderProposal(); renderBlocks();">Dismiss</button>
+            </div>
+          </div>
+          ${itemsHtml}
+          <div class="pending-box">
+            <div class="pending-box-head">
+              <span>Pending Change Visual Preview (before apply)</span>
+              <span>Sandbox</span>
+            </div>
+            <iframe id="pending-preview-frame" class="mini-preview" sandbox="allow-scripts"></iframe>
+          </div>
+          ${rawSection}
+        </div>`;
+
+      const mini = document.getElementById("pending-preview-frame");
+      if (mini) mini.srcdoc = buildSimulatedSrcdoc(prop.changes);
+    }
+
+    function renderChat() {
+      const el = document.getElementById("chat-log");
+      el.innerHTML = app.chat.map(m => `<div class="msg ${m.role}">${escapeHtml(m.text)}</div>`).join("");
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function renderBlocks() {
+      const body = document.getElementById("blocks-body");
+      const p = currentProject();
+      const pendingByTarget = new Map();
+      (app.pendingProposal?.changes || []).forEach((ch, idx) => {
+        if (ch.action === "replace" && ch.target_block_id) pendingByTarget.set(ch.target_block_id, { ch, idx });
+      });
+
+      body.innerHTML = p.blocks.map((b, i) => {
+        const pending = pendingByTarget.get(b.id);
+        const pendingBox = pending ? `
+          <div class="pending-box">
+            <div class="pending-box-head">
+              <span>Pending replacement (#${pending.idx + 1}: ${escapeHtml(pending.ch.block?.label || "Block")})</span>
+              <button class="primary" type="button" onclick="applyChangeAt(${pending.idx})">Apply</button>
+            </div>
+            <textarea class="code" style="min-height:65px;" readonly>${escapeHtml(pending.ch.block?.code || "")}</textarea>
+          </div>` : "";
+
+        return `
+          <div class="block-card" draggable="true" data-idx="${i}">
+            <div class="block-top">
+              <div><span class="tag">${escapeHtml(b.type)}</span> <strong>${escapeHtml(b.label)}</strong></div>
+              <button type="button" onclick="deleteBlock(${i})">Delete</button>
+            </div>
+            <div class="notes-grid">
+              <button type="button" class="note-box" onclick="openNoteModal('${b.id}','how')"><strong>How (click)</strong>${escapeHtml(b.how || "Add note...")}</button>
+              <button type="button" class="note-box" onclick="openNoteModal('${b.id}','why')"><strong>Why (click)</strong>${escapeHtml(b.why || "Add note...")}</button>
+              <button type="button" class="note-box" onclick="openNoteModal('${b.id}','gotcha')"><strong>Gotcha (click)</strong>${escapeHtml(b.gotcha || "Add note...")}</button>
+            </div>
+            <textarea class="code" onchange="updateBlockCode(${i}, this.value)">${escapeHtml(b.code)}</textarea>
+            ${pendingBox}
+          </div>`;
+      }).join("");
+
+      let dragIdx = null;
+      body.querySelectorAll(".block-card").forEach(card => {
+        card.addEventListener("dragstart", () => { dragIdx = Number(card.dataset.idx); });
+        card.addEventListener("dragover", e => { e.preventDefault(); card.classList.add("drag-over"); });
+        card.addEventListener("dragleave", () => card.classList.remove("drag-over"));
+        card.addEventListener("drop", () => {
+          card.classList.remove("drag-over");
+          const targetIdx = Number(card.dataset.idx);
+          if (dragIdx === null || dragIdx === targetIdx) return;
+          pushUndo();
+          const [moved] = p.blocks.splice(dragIdx, 1);
+          p.blocks.splice(targetIdx, 0, moved);
+          markDirty();
+          renderAll();
+        });
+      });
+    }
+
+    function updateBlockCode(idx, val) { pushUndo(); currentProject().blocks[idx].code = val; markDirty(); renderPreview(); }
+    function deleteBlock(idx) { pushUndo(); currentProject().blocks.splice(idx, 1); markDirty(); renderAll(); }
+
+    function renderPreview() {
+      const p = currentProject();
+      const html = p.blocks.filter(b => b.type === "html").map(b => b.code).join("\n");
+      const css = p.blocks.filter(b => b.type === "css").map(b => b.code).join("\n");
+      const js = p.blocks.filter(b => b.type === "js").map(b => b.code).join("\n");
+      const bridge = `<script>
+        window.onerror = (msg, src, line) => parent.postMessage({ type: "err", msg: msg + " (line " + line + ")" }, "*");
+        const origLog = console.log;
+        console.log = (...args) => { parent.postMessage({ type: "log", msg: args.join(" ") }, "*"); origLog(...args); };
+      <\/script>`;
+      document.getElementById("preview-frame").srcdoc = `<!doctype html><html><head><style>${css}</style>${bridge}</head><body>${html}<script>${js}<\/script></body></html>`;
+    }
+
+    window.addEventListener("message", e => {
+      if (!e.data || !e.data.type) return;
+      app.errors.push(e.data);
+      const con = document.getElementById("console-log");
+      con.innerHTML = app.errors.slice(-20).map(x => `<div class="console-line ${x.type === "err" ? "err" : ""}">[${x.type}] ${escapeHtml(x.msg)}</div>`).join("");
+    });
+
+    function sendErrorsToGemini() {
+      const errs = app.errors.filter(e => e.type === "err").map(e => e.msg).join("; ");
+      if (!errs) return;
+      document.getElementById("prompt-input").value = "Fix this preview error: " + errs;
+    }
+
+    function openSettings() {
+      document.getElementById("cfg-key").value = app.settings.apiKey || "";
+      document.getElementById("cfg-model").value = app.settings.model || "gemini-3.8-flash";
+      document.getElementById("settings-modal").showModal();
+    }
+    function saveSettings() {
+      app.settings.apiKey = document.getElementById("cfg-key").value.trim();
+      app.settings.model = document.getElementById("cfg-model").value;
+      localStorage.setItem("blockforge_settings_v1", JSON.stringify(app.settings));
+      document.getElementById("mode-badge").textContent = app.settings.apiKey ? app.settings.model : "Demo fallback";
+      document.getElementById("settings-modal").close();
+    }
+
+    function exportJson() {
+      const blob = new Blob([JSON.stringify(currentProject(), null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `${currentProject().id}.json`;
+      a.click();
+    }
+    async function importJson(e) {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const proj = JSON.parse(await file.text());
+      if (!proj.id || !Array.isArray(proj.blocks)) return;
+      app.projects[proj.id] = proj;
+      app.activeProjectId = proj.id;
+      markDirty();
+      renderAll();
+    }
+
+    function renderProjectSelect() {
+      const sel = document.getElementById("project-select");
+      sel.innerHTML = Object.values(app.projects).map(p => `<option value="${p.id}" ${p.id === app.activeProjectId ? "selected" : ""}>${escapeHtml(p.name)}</option>`).join("");
+    }
+    function renderAll() {
+      renderProjectSelect();
+      updateUndoButtons();
+      renderChat();
+      renderProposal();
+      renderBlocks();
+      renderPreview();
+    }
+    function escapeHtml(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    document.addEventListener("keydown", e => {
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z" && !e.shiftKey) { e.preventDefault(); undoEdit(); }
+      if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === "y" || (e.shiftKey && e.key.toLowerCase() === "z"))) { e.preventDefault(); redoEdit(); }
+    });
+
+    (async () => {
+      const savedSettings = JSON.parse(localStorage.getItem("blockforge_settings_v1") || "null");
+      if (savedSettings) app.settings = { ...app.settings, ...savedSettings };
+      document.getElementById("mode-badge").textContent = app.settings.apiKey ? app.settings.model : "Demo fallback";
+      const saved = await StorageAdapter.load("blockforge_state_v1");
+      if (saved?.projects && saved.activeProjectId) {
+        app.projects = saved.projects;
+        app.activeProjectId = saved.activeProjectId;
+        app.coachMode = saved.coachMode ?? true;
+      }
+      document.getElementById("btn-coach").textContent = "Coach: " + (app.coachMode ? "ON" : "OFF");
+      renderAll();
+    })();
+  </script>
+</body>
+</html>
