@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>BlockForge Gemini — Learning Block Editor</title>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
     :root {
       --bg: #0b1020;
@@ -51,6 +52,7 @@
     button:hover:not(:disabled) { border-color: var(--accent); }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.primary { background: #0369a1; border-color: var(--accent); font-weight: 600; }
+    button.connected { border-color: var(--ok); color: #86efac; }
     .status { font-size: 12px; color: var(--muted); }
 
     .workspace {
@@ -263,6 +265,9 @@
         <option value="hero-code">Hero Code</option>
       </select>
       <button id="btn-coach" type="button" onclick="toggleCoach()">Coach: ON</button>
+      <button id="btn-drive-connect" type="button" onclick="connectDrive()">Drive: Off</button>
+      <button id="btn-drive-pull" type="button" onclick="pullFromDrive()">Pull</button>
+      <button id="btn-drive-push" type="button" onclick="pushToDrive()">Push</button>
       <button type="button" onclick="exportJson()">Export</button>
       <button type="button" onclick="document.getElementById('import-file').click()">Import</button>
       <input id="import-file" type="file" accept=".json" hidden onchange="importJson(event)" />
@@ -329,12 +334,12 @@
   </dialog>
 
   <dialog id="settings-modal">
-    <h3 style="margin:0 0 10px;">Gemini API Settings (Local Only)</h3>
+    <h3 style="margin:0 0 10px;">BlockForge Settings (Local Only)</h3>
     <label style="display:block; font-size:13px; margin-bottom:8px;">
       Google AI Studio API Key (leave blank for prompt-aware demo mode)
-      <input id="cfg-key" type="password" style="width:100%; margin-top:4px;" placeholder="AQ... or API key" />
+      <input id="cfg-key" type="password" style="width:100%; margin-top:4px;" placeholder="API key (never synced to Drive)" />
     </label>
-    <label style="display:block; font-size:13px; margin-bottom:12px;">
+    <label style="display:block; font-size:13px; margin-bottom:8px;">
       Model
       <select id="cfg-model" style="width:100%; margin-top:4px;">
         <option value="gemini-3.8-flash">gemini-3.8-flash (primary)</option>
@@ -342,9 +347,16 @@
         <option value="gemini-4-hydrogen">gemini-4-hydrogen (alternative)</option>
       </select>
     </label>
-    <div style="display:flex; justify-content:flex-end; gap:8px;">
-      <button type="button" onclick="document.getElementById('settings-modal').close()">Cancel</button>
-      <button class="primary" type="button" onclick="saveSettings()">Save</button>
+    <label style="display:block; font-size:13px; margin-bottom:12px;">
+      Google Drive OAuth Web Client ID (for appDataFolder sync)
+      <input id="cfg-drive-client-id" type="text" style="width:100%; margin-top:4px;" placeholder="...apps.googleusercontent.com" />
+    </label>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+      <button type="button" onclick="connectDrive()">Sign in with Google (Drive)</button>
+      <div class="group">
+        <button type="button" onclick="document.getElementById('settings-modal').close()">Cancel</button>
+        <button class="primary" type="button" onclick="saveSettings()">Save</button>
+      </div>
     </div>
   </dialog>
 
@@ -352,6 +364,106 @@
     const StorageAdapter = {
       async save(key, value) { localStorage.setItem(key, JSON.stringify(value)); },
       async load(key) { const raw = localStorage.getItem(key); return raw ? JSON.parse(raw) : null; }
+    };
+
+    const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata";
+    const DRIVE_FILE_NAME = "blockforge_state_v1.json";
+
+    const DriveAdapter = {
+      token: null,
+      tokenClient: null,
+
+      ensureClient(clientId) {
+        if (!clientId) throw new Error("Add your Google Drive Web Client ID in Settings first.");
+        if (!window.google?.accounts?.oauth2) throw new Error("Google Identity Services script not loaded yet.");
+        if (!this.tokenClient || this._clientId !== clientId) {
+          this._clientId = clientId;
+          this.tokenClient = google.accounts.oauth2.initTokenClient({
+            client_id: clientId,
+            scope: DRIVE_SCOPE,
+            callback: () => {}
+          });
+        }
+      },
+
+      connect(clientId, forceConsent = false) {
+        return new Promise((resolve, reject) => {
+          try {
+            this.ensureClient(clientId);
+            this.tokenClient.callback = (resp) => {
+              if (resp?.error) return reject(new Error(resp.error_description || resp.error));
+              this.token = resp.access_token;
+              updateDriveButtons();
+              resolve(this.token);
+            };
+            this.tokenClient.requestAccessToken({ prompt: forceConsent || !this.token ? "consent" : "" });
+          } catch (err) {
+            reject(err);
+          }
+        });
+      },
+
+      async findSaveFile() {
+        const q = encodeURIComponent(`name='${DRIVE_FILE_NAME}' and trashed=false`);
+        const url = `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${q}&fields=files(id,name,modifiedTime)`;
+        const res = await fetch(url, { headers: { Authorization: `Bearer ${this.token}` } });
+        if (res.status === 401) { this.token = null; updateDriveButtons(); }
+        if (!res.ok) throw new Error(`Drive list failed: HTTP ${res.status}`);
+        const data = await res.json();
+        return data.files?.[0] || null;
+      },
+
+      async pullState() {
+        if (!this.token) throw new Error("Connect Google Drive first.");
+        const file = await this.findSaveFile();
+        if (!file) return null;
+        const res = await fetch(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {
+          headers: { Authorization: `Bearer ${this.token}` }
+        });
+        if (res.status === 401) { this.token = null; updateDriveButtons(); }
+        if (!res.ok) throw new Error(`Drive download failed: HTTP ${res.status}`);
+        return res.json();
+      },
+
+      async pushState(payload) {
+        if (!this.token) throw new Error("Connect Google Drive first.");
+        const existing = await this.findSaveFile();
+        const bodyText = JSON.stringify(payload);
+
+        if (!existing) {
+          const boundary = "bf_boundary_" + Date.now();
+          const meta = JSON.stringify({ name: DRIVE_FILE_NAME, parents: ["appDataFolder"] });
+          const multipart =
+            `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n` +
+            `--${boundary}\r\nContent-Type: application/json\r\n\r\n${bodyText}\r\n--${boundary}--`;
+          const res = await fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${this.token}`,
+              "Content-Type": `multipart/related; boundary=${boundary}`
+            },
+            body: multipart
+          });
+          if (res.status === 401) { this.token = null; updateDriveButtons(); }
+          if (!res.ok) throw new Error(`Drive create failed: HTTP ${res.status}`);
+          return res.json();
+        }
+
+        const res = await fetch(
+          `https://www.googleapis.com/upload/drive/v3/files/${existing.id}?uploadType=media`,
+          {
+            method: "PATCH",
+            headers: {
+              Authorization: `Bearer ${this.token}`,
+              "Content-Type": "application/json"
+            },
+            body: bodyText
+          }
+        );
+        if (res.status === 401) { this.token = null; updateDriveButtons(); }
+        if (!res.ok) throw new Error(`Drive update failed: HTTP ${res.status}`);
+        return res.json();
+      }
     };
 
     const MULTI_CHANGE_SCHEMA = {
@@ -390,6 +502,7 @@
       "tip-calc": {
         id: "tip-calc",
         name: "Tip Calculator",
+        updatedAt: Date.now(),
         blocks: [
           {
             id: "ui-1", type: "html", label: "Calculator Controls",
@@ -422,14 +535,83 @@
       history: {},
       dirty: false,
       coachMode: true,
-      pendingProposal: null, // { reply, changes: [...], rawText, showRaw }
+      pendingProposal: null,
       requestQueue: [],
       processingQueue: false,
       chat: [{ role: "ai", text: "Ready. Ask for UI, CSS, or JS changes—multi-block proposals show a pending visual preview box before you apply." }],
       errors: [],
-      settings: { apiKey: "", model: "gemini-3.8-flash" },
+      settings: { apiKey: "", model: "gemini-3.8-flash", driveClientId: "" },
       noteCtx: null
     };
+
+    function syncPayload() {
+      return {
+        version: 1,
+        savedAt: new Date().toISOString(),
+        activeProjectId: app.activeProjectId,
+        projects: app.projects,
+        coachMode: app.coachMode
+      };
+    }
+
+    function updateDriveButtons() {
+      const btn = document.getElementById("btn-drive-connect");
+      if (!btn) return;
+      if (DriveAdapter.token) {
+        btn.textContent = "Drive: Ready";
+        btn.classList.add("connected");
+      } else {
+        btn.textContent = "Drive: Off";
+        btn.classList.remove("connected");
+      }
+    }
+
+    async function connectDrive() {
+      const clientId = (document.getElementById("cfg-drive-client-id")?.value || app.settings.driveClientId || "").trim();
+      try {
+        await DriveAdapter.connect(clientId, false);
+        document.getElementById("save-status").textContent = "Drive connected";
+      } catch (err) {
+        app.chat.push({ role: "ai", text: "Drive auth error: " + (err?.message || String(err)) });
+        renderChat();
+      }
+    }
+
+    async function pullFromDrive() {
+      try {
+        if (!DriveAdapter.token) await DriveAdapter.connect(app.settings.driveClientId, false);
+        const remote = await DriveAdapter.pullState();
+        if (!remote?.projects || !remote?.activeProjectId) {
+          document.getElementById("save-status").textContent = "No Drive save yet";
+          return;
+        }
+        app.projects = remote.projects;
+        app.activeProjectId = remote.activeProjectId;
+        app.coachMode = remote.coachMode ?? true;
+        app.pendingProposal = null;
+        await StorageAdapter.save("blockforge_state_v1", syncPayload());
+        app.dirty = false;
+        document.getElementById("btn-coach").textContent = "Coach: " + (app.coachMode ? "ON" : "OFF");
+        document.getElementById("save-status").textContent = "Pulled from Drive";
+        renderAll();
+      } catch (err) {
+        app.chat.push({ role: "ai", text: "Drive pull error: " + (err?.message || String(err)) });
+        renderChat();
+      }
+    }
+
+    async function pushToDrive() {
+      try {
+        if (!DriveAdapter.token) await DriveAdapter.connect(app.settings.driveClientId, false);
+        await DriveAdapter.pushState(syncPayload());
+        await StorageAdapter.save("blockforge_state_v1", syncPayload());
+        app.dirty = false;
+        document.getElementById("save-status").textContent = "Synced to Drive";
+      } catch (err) {
+        app.chat.push({ role: "ai", text: "Drive push error: " + (err?.message || String(err)) });
+        renderChat();
+      }
+    }
 
     function currentProject() { return app.projects[app.activeProjectId]; }
     function ensureHistory(id) {
@@ -450,6 +632,7 @@
       if (!h.past.length) return;
       h.future.push(JSON.stringify(p.blocks));
       p.blocks = JSON.parse(h.past.pop());
+      p.updatedAt = Date.now();
       markDirty();
       renderAll();
     }
@@ -459,6 +642,7 @@
       if (!h.future.length) return;
       h.past.push(JSON.stringify(p.blocks));
       p.blocks = JSON.parse(h.future.pop());
+      p.updatedAt = Date.now();
       markDirty();
       renderAll();
     }
@@ -474,11 +658,7 @@
     }
     setInterval(async () => {
       if (!app.dirty) return;
-      await StorageAdapter.save("blockforge_state_v1", {
-        activeProjectId: app.activeProjectId,
-        projects: app.projects,
-        coachMode: app.coachMode
-      });
+      await StorageAdapter.save("blockforge_state_v1", syncPayload());
       app.dirty = false;
       document.getElementById("save-status").textContent = "Auto-saved";
     }, 30000);
@@ -509,7 +689,7 @@
       if (!name) return;
       const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-") + "-" + Date.now().toString().slice(-3);
       app.projects[id] = {
-        id, name,
+        id, name, updatedAt: Date.now(),
         blocks: [{ id: "b-1", type: "html", label: "Starter Markup", how: "Initial container.", why: "Gives preview something to render.", gotcha: "Add JS/CSS blocks as needed.", code: "<h3>" + escapeHtml(name) + "</h3>" }]
       };
       app.activeProjectId = id;
@@ -521,6 +701,7 @@
       pushUndo();
       const p = currentProject();
       p.blocks.push({ id: "blk-" + Date.now().toString().slice(-4), type: "js", label: "New Block", how: "", why: "", gotcha: "", code: "// Write code here\n" });
+      p.updatedAt = Date.now();
       markDirty();
       renderAll();
     }
@@ -542,6 +723,7 @@
       if (!block) return;
       pushUndo();
       block[app.noteCtx.field] = document.getElementById("note-modal-text").value;
+      currentProject().updatedAt = Date.now();
       markDirty();
       document.getElementById("note-modal").close();
       renderBlocks();
@@ -552,7 +734,7 @@
       const wantsMoney = /dollar|\$|percent|%|18/.test(lower);
       if (wantsMoney) {
         return {
-          reply: "Demo mode drafted a multi-block update: wrapped inputs with $ and % adornments and updated calculation parsing.",
+          reply: "Demo mode drafted a multi-block update: wrapped inputs with $ and % adornments and updated layout.",
           changes: [
             {
               action: "replace",
@@ -740,6 +922,7 @@
         const idx = p.blocks.findIndex(b => b.id === change.target_block_id);
         if (idx >= 0) p.blocks.splice(idx + 1, 0, incoming); else p.blocks.push(incoming);
       }
+      p.updatedAt = Date.now();
       markDirty();
     }
 
@@ -876,14 +1059,15 @@
           pushUndo();
           const [moved] = p.blocks.splice(dragIdx, 1);
           p.blocks.splice(targetIdx, 0, moved);
+          p.updatedAt = Date.now();
           markDirty();
           renderAll();
         });
       });
     }
 
-    function updateBlockCode(idx, val) { pushUndo(); currentProject().blocks[idx].code = val; markDirty(); renderPreview(); }
-    function deleteBlock(idx) { pushUndo(); currentProject().blocks.splice(idx, 1); markDirty(); renderAll(); }
+    function updateBlockCode(idx, val) { pushUndo(); currentProject().blocks[idx].code = val; currentProject().updatedAt = Date.now(); markDirty(); renderPreview(); }
+    function deleteBlock(idx) { pushUndo(); currentProject().blocks.splice(idx, 1); currentProject().updatedAt = Date.now(); markDirty(); renderAll(); }
 
     function renderPreview() {
       const p = currentProject();
@@ -914,11 +1098,13 @@
     function openSettings() {
       document.getElementById("cfg-key").value = app.settings.apiKey || "";
       document.getElementById("cfg-model").value = app.settings.model || "gemini-3.8-flash";
+      document.getElementById("cfg-drive-client-id").value = app.settings.driveClientId || "";
       document.getElementById("settings-modal").showModal();
     }
     function saveSettings() {
       app.settings.apiKey = document.getElementById("cfg-key").value.trim();
       app.settings.model = document.getElementById("cfg-model").value;
+      app.settings.driveClientId = document.getElementById("cfg-drive-client-id").value.trim();
       localStorage.setItem("blockforge_settings_v1", JSON.stringify(app.settings));
       document.getElementById("mode-badge").textContent = app.settings.apiKey ? app.settings.model : "Demo fallback";
       document.getElementById("settings-modal").close();
@@ -936,6 +1122,7 @@
       if (!file) return;
       const proj = JSON.parse(await file.text());
       if (!proj.id || !Array.isArray(proj.blocks)) return;
+      proj.updatedAt = Date.now();
       app.projects[proj.id] = proj;
       app.activeProjectId = proj.id;
       markDirty();
@@ -949,6 +1136,7 @@
     function renderAll() {
       renderProjectSelect();
       updateUndoButtons();
+      updateDriveButtons();
       renderChat();
       renderProposal();
       renderBlocks();
